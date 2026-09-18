@@ -1,9 +1,9 @@
-// orgmail is a small CLI for inspecting and reorganizing a mailbox using
+// veemail is a small CLI for inspecting and reorganizing a mailbox using
 // neomd's IMAP plumbing. Reads creds from ~/.config/neomd/config.toml.
 //
 // Usage:
 //
-//	orgmail [-account NAME] <subcommand> [args...]
+//	veemail [-account NAME] <subcommand> [args...]
 //
 // Subcommands:
 //
@@ -44,8 +44,9 @@ var account string
 func main() {
 	flag.StringVar(&account, "account", "", "account name from neomd config (default: first)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: orgmail [-account NAME] <subcommand> [args...]")
-		fmt.Fprintln(os.Stderr, "subcommands: folders, list, show, search, move, mark-read, delete")
+		fmt.Fprintln(os.Stderr, "usage: veemail [-account NAME] <subcommand> [args...]")
+		fmt.Fprintln(os.Stderr, "subcommands: folders, list, show, search, move, mark-read, delete,")
+		fmt.Fprintln(os.Stderr, "             senders, bulk-move, archive-old, delete-folder")
 	}
 	flag.Parse()
 
@@ -154,7 +155,7 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 	unreadOnly := fs.Bool("unread", false, "only unread messages")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		die("usage: orgmail list <folder> [-n N] [-from STR] [-since DATE] [-unread]")
+		die("usage: veemail list <folder> [-n N] [-from STR] [-since DATE] [-unread]")
 	}
 	folder := fs.Arg(0)
 
@@ -200,7 +201,7 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 
 func runShow(ctx context.Context, c *imap.Client, args []string) {
 	if len(args) < 2 {
-		die("usage: orgmail show <folder> <uid>")
+		die("usage: veemail show <folder> <uid>")
 	}
 	folder := args[0]
 	uid64, err := strconv.ParseUint(args[1], 10, 32)
@@ -230,7 +231,7 @@ func runSearch(ctx context.Context, c *imap.Client, args []string) {
 	folderOnly := fs.String("folder", "", "limit to one folder; default: all selectable folders")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		die("usage: orgmail search <query> [-folder NAME]")
+		die("usage: veemail search <query> [-folder NAME]")
 	}
 	query := strings.Join(fs.Args(), " ")
 
@@ -276,7 +277,7 @@ func runMove(ctx context.Context, c *imap.Client, args []string) {
 	confirm := fs.Bool("confirm", false, "actually move (otherwise dry-run)")
 	fs.Parse(args)
 	if fs.NArg() < 3 {
-		die("usage: orgmail move <src> <uids> <dst> [-confirm]")
+		die("usage: veemail move <src> <uids> <dst> [-confirm]")
 	}
 	src, uidsRaw, dst := fs.Arg(0), fs.Arg(1), fs.Arg(2)
 	uids, err := parseUIDs(uidsRaw)
@@ -302,7 +303,7 @@ func runMarkRead(ctx context.Context, c *imap.Client, args []string) {
 	confirm := fs.Bool("confirm", false, "actually mark (otherwise dry-run)")
 	fs.Parse(args)
 	if fs.NArg() < 2 {
-		die("usage: orgmail mark-read <folder> <uids> [-confirm]")
+		die("usage: veemail mark-read <folder> <uids> [-confirm]")
 	}
 	folder := fs.Arg(0)
 	uids, err := parseUIDs(fs.Arg(1))
@@ -327,7 +328,7 @@ func runDelete(ctx context.Context, c *imap.Client, args []string) {
 	confirm := fs.Bool("confirm", false, "actually delete (otherwise dry-run)")
 	fs.Parse(args)
 	if fs.NArg() < 2 {
-		die("usage: orgmail delete <folder> <uids> [-confirm]")
+		die("usage: veemail delete <folder> <uids> [-confirm]")
 	}
 	folder := fs.Arg(0)
 	uids, err := parseUIDs(fs.Arg(1))
@@ -350,7 +351,7 @@ func runSenders(ctx context.Context, c *imap.Client, args []string) {
 	top := fs.Int("top", 50, "show top N senders")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		die("usage: orgmail senders <folder> [-before YYYY-MM-DD] [-top N]")
+		die("usage: veemail senders <folder> [-before YYYY-MM-DD] [-top N]")
 	}
 	folder := fs.Arg(0)
 
@@ -450,7 +451,7 @@ func runBulkMove(ctx context.Context, c *imap.Client, args []string) {
 	confirm := fs.Bool("confirm", false, "actually move (otherwise dry-run)")
 	fs.Parse(args)
 	if fs.NArg() < 2 {
-		die("usage: orgmail bulk-move <src> <dst> [-from-domain s1,s2,...] [-before DATE] [-confirm]")
+		die("usage: veemail bulk-move <src> <dst> [-from-domain s1,s2,...] [-before DATE] [-confirm]")
 	}
 	src, dst := fs.Arg(0), fs.Arg(1)
 	var needles []string
@@ -553,7 +554,7 @@ func runArchiveOld(ctx context.Context, c *imap.Client, args []string) {
 	fs.Parse(args)
 
 	if *src == "" || *before == "" {
-		die("usage: orgmail archive-old -src FOLDER -before YYYY-MM-DD [-archive FOLDER] [-delete-senders s1,s2,...] [-confirm]")
+		die("usage: veemail archive-old -src FOLDER -before YYYY-MM-DD [-archive FOLDER] [-delete-senders s1,s2,...] [-confirm]")
 	}
 	cutoff, err := time.Parse("2006-01-02", *before)
 	if err != nil {
@@ -662,7 +663,7 @@ func runDeleteFolder(ctx context.Context, c *imap.Client, args []string) {
 	confirm := fs.Bool("confirm", false, "actually delete the mailbox (otherwise dry-run)")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		die("usage: orgmail delete-folder <folder> [-confirm]")
+		die("usage: veemail delete-folder <folder> [-confirm]")
 	}
 	folder := fs.Arg(0)
 	if !*confirm {
@@ -712,6 +713,6 @@ func truncate(s string, n int) string {
 }
 
 func die(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "orgmail: "+format+"\n", args...)
+	fmt.Fprintf(os.Stderr, "veemail: "+format+"\n", args...)
 	os.Exit(1)
 }
