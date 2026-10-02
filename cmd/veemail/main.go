@@ -21,6 +21,10 @@
 //	bulk-move <src> <dst> [-from-domain D] [-before DATE] [-confirm]
 //	                                   Move every message in src whose From or
 //	                                   internal date matches the criteria to dst.
+//	send -to ADDR -subject S [-body-file F]
+//	                                   Send a plain-text message through the account's
+//	                                   SMTP server (body from -body-file, else stdin).
+//	                                   Needs no IMAP connection.
 //
 // Without -confirm, destructive verbs print what they would do and exit.
 package main
@@ -46,7 +50,7 @@ func main() {
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: veemail [-account NAME] <subcommand> [args...]")
 		fmt.Fprintln(os.Stderr, "subcommands: folders, list, show, search, move, mark-read, delete,")
-		fmt.Fprintln(os.Stderr, "             senders, bulk-move, archive-old, delete-folder")
+		fmt.Fprintln(os.Stderr, "             senders, bulk-move, archive-old, delete-folder, send")
 	}
 	flag.Parse()
 
@@ -56,6 +60,11 @@ func main() {
 	}
 	sub := flag.Arg(0)
 	args := flag.Args()[1:]
+
+	if sub == "send" { // SMTP only: no IMAP connection, so it works on a send-only host
+		runSend(args)
+		return
+	}
 
 	client, accLabel, err := connect()
 	if err != nil {
@@ -92,14 +101,15 @@ func main() {
 	}
 }
 
-func connect() (*imap.Client, string, error) {
+// resolveAccount picks -account (or the first active account) from the neomd config.
+func resolveAccount() (*config.AccountConfig, error) {
 	cfg, err := config.Load("")
 	if err != nil {
-		return nil, "", fmt.Errorf("load config: %w", err)
+		return nil, fmt.Errorf("load config: %w", err)
 	}
 	accs := cfg.ActiveAccounts()
 	if len(accs) == 0 {
-		return nil, "", fmt.Errorf("no accounts configured in ~/.config/neomd/config.toml")
+		return nil, fmt.Errorf("no accounts configured in ~/.config/neomd/config.toml")
 	}
 	var acc *config.AccountConfig
 	for i := range accs {
@@ -113,7 +123,15 @@ func connect() (*imap.Client, string, error) {
 		for i, a := range accs {
 			names[i] = a.Name
 		}
-		return nil, "", fmt.Errorf("account %q not found; available: %s", account, strings.Join(names, ", "))
+		return nil, fmt.Errorf("account %q not found; available: %s", account, strings.Join(names, ", "))
+	}
+	return acc, nil
+}
+
+func connect() (*imap.Client, string, error) {
+	acc, err := resolveAccount()
+	if err != nil {
+		return nil, "", err
 	}
 
 	host, port := splitAddr(acc.IMAP)
