@@ -31,6 +31,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -191,9 +192,10 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 	fromFilter := fs.String("from", "", "filter by sender substring (case-insensitive)")
 	since := fs.String("since", "", "filter to messages on/after YYYY-MM-DD")
 	unreadOnly := fs.Bool("unread", false, "only unread messages")
+	asJSON := fs.Bool("json", false, "print one JSON array with full, untruncated headers (uid, seen, from, to, cc, subject, date, message_id)")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		die("usage: veemail list <folder> [-n N] [-from STR] [-since DATE] [-unread]")
+		die("usage: veemail list <folder> [-n N] [-from STR] [-since DATE] [-unread] [-json]")
 	}
 	folder := fs.Arg(0)
 
@@ -211,16 +213,44 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 		sinceT = t
 	}
 
+	keep := func(e imap.Email) bool {
+		if *unreadOnly && e.Seen {
+			return false
+		}
+		if *fromFilter != "" && !strings.Contains(strings.ToLower(e.From), strings.ToLower(*fromFilter)) {
+			return false
+		}
+		return sinceT.IsZero() || !e.Date.Before(sinceT)
+	}
+	if *asJSON {
+		type row struct {
+			UID       uint32 `json:"uid"`
+			Seen      bool   `json:"seen"`
+			From      string `json:"from"`
+			To        string `json:"to"`
+			CC        string `json:"cc,omitempty"`
+			Subject   string `json:"subject"`
+			Date      string `json:"date"`
+			MessageID string `json:"message_id,omitempty"`
+		}
+		out := []row{}
+		for _, e := range emails {
+			if keep(e) {
+				out = append(out, row{e.UID, e.Seen, e.From, e.To, e.CC, e.Subject, e.Date.Format(time.RFC3339), e.MessageID})
+			}
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			die("json: %v", err)
+		}
+		fmt.Println(string(b))
+		return
+	}
+
 	count := 0
 	fmt.Printf("%-6s  %1s  %-30s  %-50s  %s\n", "UID", "R", "FROM", "SUBJECT", "DATE")
 	for _, e := range emails {
-		if *unreadOnly && e.Seen {
-			continue
-		}
-		if *fromFilter != "" && !strings.Contains(strings.ToLower(e.From), strings.ToLower(*fromFilter)) {
-			continue
-		}
-		if !sinceT.IsZero() && e.Date.Before(sinceT) {
+		if !keep(e) {
 			continue
 		}
 		flag := " "
