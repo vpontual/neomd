@@ -135,18 +135,38 @@ func connect() (*imap.Client, string, error) {
 	}
 
 	host, port := splitAddr(acc.IMAP)
+	useTLS, useSTARTTLS := imapSecurity(port, acc.STARTTLS)
 	imapCfg := imap.Config{
-		Host:     host,
-		Port:     port,
-		User:     acc.User,
-		Password: acc.Password,
-		TLS:      port == "993",
+		Host:        host,
+		Port:        port,
+		User:        acc.User,
+		Password:    acc.Password,
+		TLS:         useTLS,
+		STARTTLS:    useSTARTTLS,
+		TLSCertFile: acc.TLSCertFile, // Proton Mail Bridge's self-signed cert, when given
 	}
 	c := imap.New(imapCfg)
 	if err := c.Ping(context.Background()); err != nil {
 		return nil, "", fmt.Errorf("ping: %w", err)
 	}
 	return c, acc.Name, nil
+}
+
+// imapSecurity is neomd's own rule (cmd/neomd inferIMAPSecurity): an explicit `starttls = true` wins; 993 is implicit
+// TLS, 143 is STARTTLS, and any other port (Proton Mail Bridge on 1143) is TLS. veemail used to use TLS only on 993,
+// which left it unable to reach a local Bridge at all (the client refuses an unencrypted connection).
+func imapSecurity(port string, starttls bool) (useTLS, useSTARTTLS bool) {
+	if starttls {
+		return false, true
+	}
+	switch port {
+	case "993":
+		return true, false
+	case "143":
+		return false, true
+	default:
+		return true, false
+	}
 }
 
 func runFolders(ctx context.Context, c *imap.Client, accLabel string) {
