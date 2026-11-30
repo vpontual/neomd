@@ -279,6 +279,15 @@ type MailboxInfo struct {
 	Selectable bool
 }
 
+func countsWanted() *imap.StatusOptions {
+	return &imap.StatusOptions{NumMessages: true, NumUnseen: true}
+}
+
+// hasListStatus reports whether LIST may carry RETURN (STATUS ...): LIST-STATUS, or IMAP4rev2 (CapSet.Has implies it).
+func hasListStatus(caps imap.CapSet) bool {
+	return caps.Has(imap.CapListStatus)
+}
+
 // ListMailboxes returns every mailbox visible on the server, with per-folder
 // total and unseen counts when the server returns STATUS data.
 func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
@@ -288,11 +297,13 @@ func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
 	var out []MailboxInfo
 	err := c.withConn(ctx, func(conn *imapclient.Client) error {
 		out = nil
-		opts := &imap.ListOptions{
-			ReturnStatus: &imap.StatusOptions{
-				NumMessages: true,
-				NumUnseen:   true,
-			},
+		// Ask for counts inside LIST only when the server says it can (RFC 5819). Proton Mail Bridge does not,
+		// and answers LIST ... RETURN (STATUS ...) with an untagged BAD that go-imap cannot parse; such
+		// servers get a plain LIST and one STATUS per mailbox below.
+		listStatus := hasListStatus(conn.Caps())
+		var opts *imap.ListOptions
+		if listStatus {
+			opts = &imap.ListOptions{ReturnStatus: countsWanted()}
 		}
 		cmd := conn.List("", "*", opts)
 		mailboxes, err := cmd.Collect()
@@ -317,6 +328,17 @@ func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
 				}
 				if data.Status.NumUnseen != nil {
 					info.Unseen = *data.Status.NumUnseen
+				}
+			}
+			if !listStatus && info.Selectable {
+				// Best effort: a mailbox whose STATUS fails is still listed, without counts.
+				if st, err := conn.Status(info.Name, countsWanted()).Wait(); err == nil && st != nil {
+					if st.NumMessages != nil {
+						info.Total = *st.NumMessages
+					}
+					if st.NumUnseen != nil {
+						info.Unseen = *st.NumUnseen
+					}
 				}
 			}
 			out = append(out, info)
