@@ -108,15 +108,23 @@ func resolveAccount() (*config.AccountConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	accs := cfg.ActiveAccounts()
+	return chooseAccount(cfg.ActiveAccounts(), account)
+}
+
+func chooseAccount(accs []config.AccountConfig, account string) (*config.AccountConfig, error) {
 	if len(accs) == 0 {
 		return nil, fmt.Errorf("no accounts configured in ~/.config/neomd/config.toml")
 	}
 	var acc *config.AccountConfig
 	for i := range accs {
 		if account == "" || strings.EqualFold(accs[i].Name, account) {
+			if acc != nil {
+				return nil, fmt.Errorf("ambiguous account name")
+			}
 			acc = &accs[i]
-			break
+			if account == "" {
+				break
+			}
 		}
 	}
 	if acc == nil {
@@ -135,6 +143,9 @@ func connect() (*imap.Client, string, error) {
 		return nil, "", err
 	}
 
+	if acc.IMAPDisabled {
+		return nil, "", fmt.Errorf("account has no mailbox")
+	}
 	host, port := splitAddr(acc.IMAP)
 	useTLS, useSTARTTLS := imapSecurity(port, acc.STARTTLS)
 	imapCfg := imap.Config{
@@ -192,6 +203,8 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 	fromFilter := fs.String("from", "", "filter by sender substring (case-insensitive)")
 	since := fs.String("since", "", "filter to messages on/after YYYY-MM-DD")
 	unreadOnly := fs.Bool("unread", false, "only unread messages")
+	scan := fs.Bool("scan", false, "include the selected mailbox UIDVALIDITY with JSON rows")
+	after := fs.Int64("after-uid", -1, "select the oldest N messages after this UID")
 	asJSON := fs.Bool("json", false, "print one JSON array with full, untruncated headers (uid, seen, from, to, cc, subject, date, message_id)")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
@@ -199,7 +212,33 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 	}
 	folder := fs.Arg(0)
 
-	emails, err := c.FetchLatest(ctx, folder, *n)
+	if *n < 1 || *after < -1 || *after > 4294967295 {
+		die("invalid list range")
+	}
+	var emails []imap.Email
+	var err error
+	var validity uint32
+	if *after < 0 && !*scan {
+		emails, err = c.FetchLatest(ctx, folder, *n)
+	} else {
+		uids, searchErr := c.SearchUIDs(ctx, folder)
+		if searchErr != nil {
+			die("mailbox scan failed")
+		}
+		validity = c.SelectedValidity(folder)
+		var window []uint32
+		if *after < 0 {
+			window = uids[max(0, len(uids)-*n):]
+		} else {
+			window = nextUIDs(uids, uint32(*after), *n)
+		}
+		if len(window) > 0 {
+			emails, err = c.FetchHeadersByUID(ctx, folder, window)
+			if err == nil && !completeWindow(window, emails) {
+				die("mailbox changed during scan")
+			}
+		}
+	}
 	if err != nil {
 		die("fetch: %v", err)
 	}
@@ -232,14 +271,22 @@ func runList(ctx context.Context, c *imap.Client, args []string) {
 			Subject   string `json:"subject"`
 			Date      string `json:"date"`
 			MessageID string `json:"message_id,omitempty"`
+			InReplyTo string `json:"in_reply_to,omitempty"`
 		}
 		out := []row{}
 		for _, e := range emails {
 			if keep(e) {
-				out = append(out, row{e.UID, e.Seen, e.From, e.To, e.CC, e.Subject, e.Date.Format(time.RFC3339), e.MessageID})
+				out = append(out, row{e.UID, e.Seen, e.From, e.To, e.CC, e.Subject, e.Date.Format(time.RFC3339), e.MessageID, e.InReplyTo})
 			}
 		}
-		b, err := json.Marshal(out)
+		var result any = out
+		if *scan {
+			if validity == 0 || validity != c.SelectedValidity(folder) {
+				die("mailbox UID validity unavailable or changed")
+			}
+			result = map[string]any{"uidValidity": validity, "rows": out}
+		}
+		b, err := json.Marshal(result)
 		if err != nil {
 			die("json: %v", err)
 		}
@@ -278,7 +325,13 @@ func runShow(ctx context.Context, c *imap.Client, args []string) {
 	}
 	uid := uint32(uid64)
 
-	plain, html, _, _, _, _, err := c.FetchBody(ctx, folder, uid)
+	expected := ""
+	if len(args) == 3 && args[2] != "" {
+		expected = args[2]
+	} else if len(args) != 2 {
+		die("expected folder, UID and optional Message-ID")
+	}
+	plain, html, _, _, _, _, err := c.FetchBodyChecked(ctx, folder, uid, expected)
 	if err != nil {
 		die("fetch body: %v", err)
 	}
@@ -321,18 +374,31 @@ func runSearch(ctx context.Context, c *imap.Client, args []string) {
 				folders = append(folders, m.Name)
 			}
 		}
-		out, err := c.SearchAllFolders(ctx, folders, query)
-		if err != nil {
-			die("search: %v", err)
+		if len(folders) == 0 {
+			die("no selectable folders")
 		}
-		emails = out
+		missed := 0
+		for _, name := range folders {
+			results, err := c.SearchMessages(ctx, name, query)
+			if err != nil {
+				missed++
+				continue
+			}
+			emails = append(emails, results...)
+		}
+		if missed == len(folders) {
+			die("search failed for every folder")
+		}
+		if missed > 0 {
+			fmt.Fprintf(os.Stderr, "partial search: %d folders unavailable\n", missed)
+		}
 	}
 
 	fmt.Printf("%-6s  %-20s  %-30s  %-50s  %s\n", "UID", "FOLDER", "FROM", "SUBJECT", "DATE")
 	for _, e := range emails {
 		fmt.Printf("%-6d  %-20s  %-30s  %-50s  %s\n",
 			e.UID,
-			truncate(e.Folder, 20),
+			e.Folder,
 			truncate(e.From, 30),
 			truncate(e.Subject, 50),
 			e.Date.Format("2006-01-02 15:04"))
@@ -783,4 +849,29 @@ func truncate(s string, n int) string {
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "veemail: "+format+"\n", args...)
 	os.Exit(1)
+}
+
+// Watchers need contiguous coverage of arrivals even when a run was missed.
+// IMAP numbers are unique but can have gaps after expunges.
+func nextUIDs(ids []uint32, after uint32, n int) []uint32 {
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	start := sort.Search(len(ids), func(i int) bool { return ids[i] > after })
+	return ids[start : start+min(n, len(ids)-start)]
+}
+
+func completeWindow(ids []uint32, emails []imap.Email) bool {
+	if len(ids) != len(emails) {
+		return false
+	}
+	want := make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	for _, m := range emails {
+		if !want[m.UID] {
+			return false
+		}
+		delete(want, m.UID)
+	}
+	return len(want) == 0
 }

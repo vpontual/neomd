@@ -71,10 +71,11 @@ type Client struct {
 	cfg    Config
 	logger *slog.Logger
 
-	mu              sync.Mutex
-	conn            *imapclient.Client
-	selectedMailbox string
-	lastActivity    time.Time // tracks last successful operation for health checks
+	mu               sync.Mutex
+	conn             *imapclient.Client
+	selectedMailbox  string
+	selectedValidity uint32
+	lastActivity     time.Time // tracks last successful operation for health checks
 }
 
 // New creates a new IMAP client (does not connect yet).
@@ -222,11 +223,23 @@ func (c *Client) selectMailbox(mailbox string) error {
 	if c.selectedMailbox == mailbox {
 		return nil
 	}
-	if _, err := c.conn.Select(mailbox, nil).Wait(); err != nil {
+	sel, err := c.conn.Select(mailbox, nil).Wait()
+	if err != nil {
 		return fmt.Errorf("SELECT %q: %w", mailbox, err)
 	}
 	c.selectedMailbox = mailbox
+	c.selectedValidity = sel.UIDValidity
 	return nil
+}
+
+// SelectedValidity returns the UID epoch of this selection for incremental clients.
+func (c *Client) SelectedValidity(folder string) uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if folder == "" || folder != c.selectedMailbox {
+		return 0
+	}
+	return c.selectedValidity
 }
 
 // Close logs out and closes the IMAP connection.
@@ -271,11 +284,11 @@ func (c *Client) Ping(ctx context.Context) error {
 
 // MailboxInfo summarizes one mailbox returned by LIST.
 type MailboxInfo struct {
-	Name     string
-	Delim    rune
-	Attrs    []imap.MailboxAttr
-	Total    uint32 // 0 if STATUS not supported / not selectable
-	Unseen   uint32
+	Name       string
+	Delim      rune
+	Attrs      []imap.MailboxAttr
+	Total      uint32 // 0 if STATUS not supported / not selectable
+	Unseen     uint32
 	Selectable bool
 }
 
@@ -532,10 +545,7 @@ func (c *Client) FetchHeaders(ctx context.Context, folder string, n int) ([]Emai
 				if len(m.Envelope.ReplyTo) > 0 {
 					e.ReplyTo = m.Envelope.ReplyTo[0].Addr()
 				}
-				e.MessageID = m.Envelope.MessageID
-				if len(m.Envelope.InReplyTo) > 0 {
-					e.InReplyTo = m.Envelope.InReplyTo[0]
-				}
+				setThreadIdentity(&e, m.Envelope)
 				// Note: References header is fetched when the body is loaded (FetchBody)
 				// because it's not available in the IMAP Envelope structure.
 			}
@@ -847,6 +857,13 @@ func (c *Client) FetchLatestAllFolders(ctx context.Context, folders []string, to
 	return all, nil
 }
 
+func setThreadIdentity(e *Email, env *imap.Envelope) {
+	e.MessageID = env.MessageID
+	if len(env.InReplyTo) > 0 {
+		e.InReplyTo = env.InReplyTo[0]
+	}
+}
+
 // FetchHeadersByUID fetches envelope headers for a specific slice of UIDs.
 // Callers should pass small batches (≤200) to avoid oversized IMAP requests.
 func (c *Client) FetchHeadersByUID(ctx context.Context, folder string, uids []uint32) ([]Email, error) {
@@ -887,6 +904,7 @@ func (c *Client) FetchHeadersByUID(ctx context.Context, folder string, uids []ui
 				}
 			}
 			if m.Envelope != nil {
+				setThreadIdentity(&e, m.Envelope)
 				e.Subject = m.Envelope.Subject
 				e.Date = m.Envelope.Date
 				if len(m.Envelope.From) > 0 {
@@ -931,6 +949,11 @@ func (c *Client) FetchHeadersByUID(ctx context.Context, folder string, uids []ui
 // FetchBody fetches the body of a single message.
 // Returns (markdownBody, rawHTML, webURL, attachments, references, error).
 func (c *Client) FetchBody(ctx context.Context, folder string, uid uint32) (string, string, string, []Attachment, string, SpyPixelInfo, error) {
+	return c.FetchBodyChecked(ctx, folder, uid, "")
+}
+
+// FetchBodyChecked binds a queued read to the envelope returned with the body.
+func (c *Client) FetchBodyChecked(ctx context.Context, folder string, uid uint32, expected string) (string, string, string, []Attachment, string, SpyPixelInfo, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -946,19 +969,20 @@ func (c *Client) FetchBody(ctx context.Context, folder string, uid uint32) (stri
 		fetchSet.AddNum(imap.UID(uid))
 
 		msgs, err := conn.Fetch(fetchSet, &imap.FetchOptions{
+			Envelope:    expected != "",
 			UID:         true,
 			BodySection: []*imap.FetchItemBodySection{{Peek: true}},
 		}).Collect()
 		if err != nil {
 			return fmt.Errorf("FETCH body uid=%d: %w", uid, err)
 		}
-		if len(msgs) == 0 {
-			return fmt.Errorf("message uid=%d not found in %s", uid, folder)
+		if len(msgs) != 1 || uint32(msgs[0].UID) != uid || len(msgs[0].BodySection) == 0 {
+			return fmt.Errorf("message uid=%d unavailable", uid)
 		}
-
-		if len(msgs[0].BodySection) > 0 {
-			markdown, rawHTML, webURL, attachments, references, spyPixels = parseBody(msgs[0].BodySection[0].Bytes)
+		if expected != "" && (msgs[0].Envelope == nil || msgs[0].Envelope.MessageID != expected) {
+			return fmt.Errorf("message identity changed")
 		}
+		markdown, rawHTML, webURL, attachments, references, spyPixels = parseBody(msgs[0].BodySection[0].Bytes)
 		return nil
 	})
 	return markdown, rawHTML, webURL, attachments, references, spyPixels, err
@@ -1286,6 +1310,7 @@ func (c *Client) SaveDraft(ctx context.Context, folder string, raw []byte) error
 //   - rawHTML:      original HTML part verbatim (empty for plain-text emails)
 //   - webURL:       "view online" URL extracted from List-Post header or plain-text
 //     preamble (e.g. Substack's "View this post on the web at https://…")
+//
 // isCalendarPart returns true if a part is an iCalendar invite by either its
 // MIME type (text/calendar with optional method=…) or filename suffix.
 func isCalendarPart(contentType, filename string) bool {
@@ -1518,9 +1543,10 @@ type SpyPixelInfo struct {
 }
 
 // reSpyPixel matches <img> tags that look like tracking pixels in raw HTML:
-// - empty or whitespace-only alt attribute
-// - AND at least one of: width/height of 0 or 1, display:none, visibility:hidden,
-//   or known tracker URL patterns (track/open, pixel, beacon).
+//   - empty or whitespace-only alt attribute
+//   - AND at least one of: width/height of 0 or 1, display:none, visibility:hidden,
+//     or known tracker URL patterns (track/open, pixel, beacon).
+//
 // This avoids false positives on legitimate decorative images or image-only buttons.
 var reSpyPixel = regexp.MustCompile(`(?i)<img\b[^>]*\bsrc="(https?://[^"]+)"[^>]*>`)
 
