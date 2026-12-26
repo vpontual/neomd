@@ -174,7 +174,7 @@ Keep your inbox clean without effort.
 
 ### Search
 
-- **Search** — `/` filters loaded emails in-memory; `space /` or `:search` runs IMAP SEARCH across all folders (fetching headers, capped at 100 per folder) with results in a temporary "Search" tab; supports `from:`, `subject:`, `to:` prefixes [→](https://neomd.ssp.sh/docs/keybindings/#leader-key-mappings-space-prefix)
+- **Search** — `/` filters loaded emails in-memory; `space /` or `:search` runs IMAP SEARCH across all folders (fetching headers, capped at 100 per folder) with results in a temporary "Search" tab; supports `from:`, `subject:`, `to:` prefixes and `text:` for message bodies [→](https://neomd.ssp.sh/docs/keybindings/#leader-key-mappings-space-prefix)
 
 ### Standard Email Features
 

@@ -3,6 +3,7 @@ package imap
 import (
 	"context"
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,37 @@ func TestBuildSearchCriteria(t *testing.T) {
 				t.Errorf("Header Value = %q, want %q", c.Header[0].Value, tt.wantValue)
 			}
 		})
+	}
+}
+
+func TestBuildSearchCriteriaText(t *testing.T) {
+	tests := []struct {
+		query string
+		want  []string // nil means no criteria at all
+	}{
+		{"text:Trip", []string{"Trip"}},
+		{"TEXT: trip  Lisbon", []string{"trip", "Lisbon"}},
+		{`text:"happy birthday" ana`, []string{"happy birthday", "ana"}},
+		{`text:ana "happy birth`, []string{"ana", "happy birth"}},
+		{"text:aniversário", []string{"aniversário"}},
+		{"text:", nil},
+		{`text: "" `, nil},
+	}
+	for _, tt := range tests {
+		c := buildSearchCriteria(tt.query)
+		if tt.want == nil {
+			if c != nil {
+				t.Errorf("%q: got %+v, want nil so it cannot match every message", tt.query, c)
+			}
+			continue
+		}
+		if c == nil || !slices.Equal(c.Text, tt.want) {
+			t.Errorf("%q: got %+v, want Text %q", tt.query, c, tt.want)
+			continue
+		}
+		if len(c.Header) != 0 || len(c.Or) != 0 {
+			t.Errorf("%q: unexpected header criteria %+v", tt.query, c)
+		}
 	}
 }
 

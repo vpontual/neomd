@@ -21,6 +21,8 @@ import (
 //   from:value   — matches FROM header only
 //   subject:val  — matches SUBJECT header only
 //   to:value     — matches TO header only
+//   text:a b     — matches whole messages (body too) containing every word;
+//                  double quotes keep a phrase together
 
 // imapSearchResultMsg carries results from a server-side IMAP search.
 type imapSearchResultMsg struct {

@@ -11,7 +11,10 @@
 //	list <folder> [-n N] [-from STR] [-since DATE] [-unread]
 //	                                   Show recent message headers in a folder.
 //	show <folder> <uid>                Print one message body (text/plain).
-//	search <query> [-folder NAME]      Free-text search; by default scans all folders.
+//	search [-folder NAME] <query>      Search From, To and Subject; by default scans all folders.
+//	                                   from:, to: or subject: limits it to one header;
+//	                                   text: searches whole messages for every word given
+//	                                   (text:"exact phrase" word).
 //	move <src> <uids> <dst> [-confirm] Move messages (uids = comma-list, e.g. 12,17,20).
 //	mark-read <folder> <uids> [-confirm]
 //	delete <folder> <uids> [-confirm]
@@ -352,7 +355,7 @@ func runSearch(ctx context.Context, c *imap.Client, args []string) {
 	folderOnly := fs.String("folder", "", "limit to one folder; default: all selectable folders")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
-		die("usage: veemail search <query> [-folder NAME]")
+		die(`usage: veemail search [-folder NAME] <query>   (text:word also searches message bodies)`)
 	}
 	query := strings.Join(fs.Args(), " ")
 

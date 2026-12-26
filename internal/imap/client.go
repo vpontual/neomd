@@ -644,6 +644,7 @@ func hasAttachment(bs imap.BodyStructure) bool {
 // SearchMessages searches a folder using IMAP SEARCH and returns matching emails
 // with headers fetched. The query is matched against From, Subject, and To headers.
 // Supports prefixes: "from:x", "subject:x", "to:x". Plain text searches all three.
+// "text:x y" searches whole messages, bodies included, for every word given.
 // Searches ALL messages on the server, not just loaded ones.
 func (c *Client) SearchMessages(ctx context.Context, folder, query string) ([]Email, error) {
 	if ctx == nil {
@@ -654,6 +655,9 @@ func (c *Client) SearchMessages(ctx context.Context, folder, query string) ([]Em
 	}
 
 	criteria := buildSearchCriteria(query)
+	if criteria == nil {
+		return nil, nil
+	}
 
 	var uids []uint32
 	err := c.withConnRetry(ctx, func(conn *imapclient.Client) error {
@@ -776,12 +780,22 @@ func SplitAddrs(field string) []string {
 
 // buildSearchCriteria parses a query string into IMAP SearchCriteria.
 // Supports prefixes: "from:value", "subject:value", "to:value".
+// "text:one two" matches messages containing every word anywhere (headers or
+// body); double quotes keep a phrase together. How words match is up to the
+// server: Gmail matches whole words, others may match substrings.
 // Plain text without a prefix searches OR(FROM, SUBJECT, TO).
+// Returns nil for "text:" with no words, which would otherwise match everything.
 func buildSearchCriteria(query string) *imap.SearchCriteria {
 	q := strings.TrimSpace(query)
 	lower := strings.ToLower(q)
 
 	switch {
+	case strings.HasPrefix(lower, "text:"):
+		terms := splitSearchTerms(q[5:])
+		if len(terms) == 0 {
+			return nil
+		}
+		return &imap.SearchCriteria{Text: terms}
 	case strings.HasPrefix(lower, "from:"):
 		val := strings.TrimSpace(q[5:])
 		return &imap.SearchCriteria{
@@ -813,6 +827,20 @@ func buildSearchCriteria(query string) *imap.SearchCriteria {
 			},
 		}
 	}
+}
+
+// splitSearchTerms splits s on whitespace, keeping double-quoted phrases whole.
+// An unclosed quote runs to the end of s.
+func splitSearchTerms(s string) []string {
+	var terms []string
+	for i, part := range strings.Split(s, `"`) {
+		if i%2 == 0 {
+			terms = append(terms, strings.Fields(part)...)
+		} else if phrase := strings.TrimSpace(part); phrase != "" {
+			terms = append(terms, phrase)
+		}
+	}
+	return terms
 }
 
 // FetchLatest fetches the N most recent emails (by UID, descending) from a folder.

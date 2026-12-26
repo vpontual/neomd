@@ -8,7 +8,7 @@ Use `list -json -scan -n 41 -- FOLDER` for an initial page and add `-after-uid N
 
 The envelope now supplies Message-ID and the first In-Reply-To when available. `show FOLDER UID EXPECTED_MESSAGE_ID` verifies the fetched message on the same request as the body. The body fetch uses PEEK. The optional expected ID is the exact value returned by the envelope.
 
-Search covers From, To and Subject, with at most 100 matches per folder. The CLI prints full folder names, reports partial folder coverage on stderr and fails if no folder answered. `list -unread` filters the requested recent window. Neither operation guarantees a full-text search.
+Search covers From, To and Subject, with at most 100 matches per folder. Since December 25, 2026 the `text:` prefix searches whole messages, bodies included, for every word given: `search 'text:"happy birthday" ana'`. Matching is the server's own. Gmail matches whole words, iCloud ignores very common words such as "the", so zero hits for one of those proves nothing. The CLI prints full folder names, reports partial folder coverage on stderr and fails if no folder answered. `list -unread` filters the requested recent window. Neither operation guarantees complete results.
 
 ## Verification
 
